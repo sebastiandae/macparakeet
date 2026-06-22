@@ -1,8 +1,15 @@
 # Activity-Based Meeting Detection
 
-**Status:** IN PROGRESS — Phases A+B implemented 2026-06-14 behind
-`AppFeatures.meetingActivityDetectionEnabled = false`. No user-visible behavior
-ships until later phases add coordinator/UI wiring and the flag is validated.
+**Status:** IN PROGRESS — Phases A+B+C implemented behind
+`AppFeatures.meetingActivityDetectionEnabled = false` (Phases A+B 2026-06-14;
+Phase C — coordinator + "Record this meeting?" prompt + off/prompt Settings
+control + `activity_detection` start trigger — fork 2026-06-19). No user-visible
+behavior ships until the flag is validated; Phase D (`.autoStart` + ADR-023
+auto-stop feed) remains proposed. Phase C deviations from the sketch below are
+recorded inline in ADR-024 (dedicated tier counts on mic **or** meeting audio
+output; browsers require a recognized meeting URL — deferred — so they do not
+prompt in v1; `.autoStart` clamped to `.prompt`; no new telemetry *event names*
+emitted yet, so the website-allowlist mirror is deferred with them).
 **Date:** 2026-06-14
 **ADRs:** ADR-024 (activity-based meeting detection — the decision this plan
 implements). Related: ADR-002 (local-first), ADR-014 (meeting recording),

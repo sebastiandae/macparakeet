@@ -371,6 +371,8 @@ public enum TelemetryMeetingRecordingTrigger: String, Sendable, Equatable {
     case manual
     case hotkey
     case calendarAutoStart = "calendar_auto_start"
+    /// ADR-024 activity-based detection ("Record this meeting?" prompt).
+    case activityDetection = "activity_detection"
 }
 
 /// Why a full meeting recording operation moved through its lifecycle. This is
@@ -380,6 +382,8 @@ public enum TelemetryMeetingOperationTrigger: String, Sendable, Equatable {
     case hotkey
     case calendarAutoStart = "calendar_auto_start"
     case autoStop = "auto_stop"
+    /// ADR-024 activity-based detection ("Record this meeting?" prompt).
+    case activityDetection = "activity_detection"
 
     public init(_ trigger: TelemetryMeetingRecordingTrigger) {
         switch trigger {
@@ -389,6 +393,8 @@ public enum TelemetryMeetingOperationTrigger: String, Sendable, Equatable {
             self = .hotkey
         case .calendarAutoStart:
             self = .calendarAutoStart
+        case .activityDetection:
+            self = .activityDetection
         }
     }
 }
@@ -396,6 +402,7 @@ public enum TelemetryMeetingOperationTrigger: String, Sendable, Equatable {
 public enum TelemetryMeetingAutoStopReason: String, Sendable, Equatable {
     case meetingAppClosed = "meeting_app_closed"
     case prolongedSilence = "prolonged_silence"
+    case meetingAudioEnded = "meeting_audio_ended"
 }
 
 public enum TelemetryMicStallSignature: String, Sendable, Equatable {

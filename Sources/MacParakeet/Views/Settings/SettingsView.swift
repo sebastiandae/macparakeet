@@ -1193,7 +1193,7 @@ struct SettingsView: View {
                 // Start (calendar) and stop (activity) automation are grouped
                 // under one subsection so they read as the two ends of the
                 // recording lifecycle. Either flag alone still shows the group.
-                if AppFeatures.calendarEnabled || AppFeatures.meetingAutoStopEnabled {
+                if AppFeatures.calendarEnabled || AppFeatures.meetingAutoStopEnabled || AppFeatures.meetingActivityDetectionEnabled {
                     Divider()
 
                     meetingAutomationSection
@@ -1266,7 +1266,29 @@ struct SettingsView: View {
                     isOn: $viewModel.meetingAutoStopEnabled
                 )
             }
+
+            if AppFeatures.meetingActivityDetectionEnabled {
+                if AppFeatures.calendarEnabled || AppFeatures.meetingAutoStopEnabled {
+                    Divider()
+                }
+
+                settingsToggleRow(
+                    title: "Detect meetings and offer to record",
+                    detail: "When a call looks active — your mic is in use with a known meeting app, or your camera is on — MacParakeet asks if you'd like to record. Nothing starts without your okay.",
+                    isBeta: true,
+                    isOn: meetingActivityDetectionPromptOn
+                )
+            }
         }
+    }
+
+    /// Bridges the off/prompt detection mode to a `Bool` toggle. Phase C ships
+    /// prompt-only, so the toggle flips between `.off` and `.prompt`.
+    private var meetingActivityDetectionPromptOn: Binding<Bool> {
+        Binding(
+            get: { viewModel.meetingActivityDetectionMode != .off },
+            set: { viewModel.meetingActivityDetectionMode = $0 ? .prompt : .off }
+        )
     }
 
     private var meetingAutoSaveOptionsView: some View {

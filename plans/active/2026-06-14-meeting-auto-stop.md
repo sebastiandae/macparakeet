@@ -1,6 +1,6 @@
 # Activity-Based Meeting Auto-Stop
 
-**Status:** Implemented for Phases A+B on 2026-06-14; default off / opt-in behind `AppFeatures.meetingAutoStopEnabled = false`. Phase C remains active/deferred until ADR-024 per-process attribution exists.
+**Status:** Implemented for Phases A+B+C; default off / opt-in. Phases A+B on 2026-06-14; Phase C (the `meetingAudioEnded` stop reason — a dedicated meeting app that owned the call's audio releases it while staying open, caught via ADR-024 per-process attribution; precedence app-quit > audio-ended > silence; veto scoped per bundle) on 2026-06-22.
 **Date:** 2026-06-14
 **ADRs:** ADR-023 (activity-based meeting auto-stop), ADR-017 (calendar auto-start — §5 deferred this), ADR-014/015/016 (meeting recording, concurrency, scheduler)
 **Requirement:** REQ-MEET-015 (v0.7, implemented behind default-off flag)
@@ -89,8 +89,8 @@ Rules: `.keepRecording` if `!isRecording || isPaused`. App-quit fires only when 
 ### Phase B — sustained dual-channel silence signal (implemented 2026-06-14)
 - Sample mic/system silence from the existing meeting VAD/level path (`MeetingVADService` / panel `micLevel`/`systemLevel`) on a `RunLoop.common` timer; maintain `continuousSilenceSeconds`; feed the policy. Nested under the same toggle. Start with a conservative grace (~3–5 min). Prefer "no speech on either channel" (VAD) over a raw RMS threshold if reachable.
 
-### Phase C — consume ADR-024 attribution (deferred)
-- When activity detection ships, use the per-process audio-attribution "call ended" signal for the app-open-but-call-ended case; deprecate raw app-quit if attribution is strictly better.
+### Phase C — consume ADR-024 attribution (implemented 2026-06-22)
+- ADR-024's per-process audio attribution now exists, so auto-stop adds the `meetingAudioEnded` stop reason: a dedicated meeting app (Zoom/Teams/Webex/FaceTime) that held the call's audio session past a 3 s acquisition dwell releases **both** input and output audio while the app stays open; the stop is proposed after a 3 s release grace via the same veto countdown, with the veto scoped per bundle ID. Precedence is app-quit > audio-ended > silence. Raw app-quit is **kept** (not deprecated) — it is faster and higher-confidence when the app actually quits, and audio-ended backstops the missed/disabled case. Same `meetingAutoStopEnabled` flag + opt-in setting, no new flag; telemetry adds the `meeting_audio_ended` reason value to the existing `meeting_auto_stop_*` events (no new event name).
 
 ## Recognized conferencing-app registry (Phase A)
 Native apps detectable by bundle ID via `NSWorkspace.shared.runningApplications`: Zoom `us.zoom.xos`, Teams `com.microsoft.teams2`/`com.microsoft.teams`, Webex `com.cisco.webexmeetingsapp`/`Cisco-Systems.Spark`, FaceTime `com.apple.FaceTime`. **Known limitations (document in Settings help):** browser-based meetings (a Meet/Teams tab) and in-person recordings have no app to quit — they are covered by the Phase B silence signal; FaceTime can also represent personal calls, so Phase A relies on the opt-in/default-off posture plus the veto countdown until ADR-024 attribution can sharpen trust tiers.
@@ -103,4 +103,4 @@ Native apps detectable by bundle ID via `NSWorkspace.shared.runningApplications`
 ## Open questions (for the owner)
 - Default grace values settled for the validation build: 15s after app termination, 4 min continuous dual-channel quiet; confirm with field tuning before flag-on release.
 - Veto countdown is required; do not switch to silent stop without a new owner decision.
-- Phase A+B shipped together in this branch; Phase C waits for ADR-024 attribution.
+- Phase A+B shipped together 2026-06-14; Phase C (the `meetingAudioEnded` signal consuming ADR-024 attribution) shipped 2026-06-22 in this branch.

@@ -68,3 +68,10 @@ public enum CalendarAutoStartPreferences {
 
     public static let defaultReminderMinutes = 5
 }
+
+/// Activity-based meeting detection preferences (ADR-024). Namespaced under
+/// `MeetingActivityDetection.*` so they can be grepped as a group and wiped in
+/// tests without disturbing other preferences.
+public enum MeetingActivityDetectionPreferences {
+    public static let modeKey = "MeetingActivityDetection.mode"
+}

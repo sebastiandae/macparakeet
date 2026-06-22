@@ -41,12 +41,36 @@ final class MeetingActivityDetectorTests: XCTestCase {
         XCTAssertEqual(result, [])
     }
 
-    func testOutputAloneDoesNotTrigger() {
+    func testDedicatedAppOutputAloneTriggersAfterDwell() {
+        // Muted-participant case: a dedicated meeting app (Zoom) runs only
+        // output — the incoming meeting audio — while the local mic stays idle.
+        // This must still prompt after the dwell so a muted join is detected at
+        // meeting start, not only once the user unmutes.
         let result = evaluate(
-            signal: snapshot(output: [.zoom])
+            signal: snapshot(output: [.zoom]),
+            candidate: candidate(.zoom, since: now.addingTimeInterval(-3))
+        )
+
+        XCTAssertEqual(result, [.promptToRecord(MeetingIdentity(source: .app, app: .zoom))])
+    }
+
+    func testDedicatedAppOutputAloneRespectsDwell() {
+        // A transient output blip (e.g. a notification chime) must not prompt
+        // before the dwell elapses — this is what keeps non-meeting sounds out.
+        let result = evaluate(
+            signal: snapshot(output: [.zoom]),
+            candidate: candidate(.zoom, since: now.addingTimeInterval(-2.9))
         )
 
         XCTAssertEqual(result, [])
+    }
+
+    func testNonDedicatedOutputAloneDoesNotTrigger() {
+        // Output alone only counts for the dedicated tier. An unrecognized app
+        // (or a chat/browser app) playing audio is not a meeting signal.
+        XCTAssertEqual(evaluate(signal: snapshot(output: [.unknown])), [])
+        XCTAssertEqual(evaluate(signal: snapshot(output: [.slack])), [])
+        XCTAssertEqual(evaluate(signal: snapshot(output: [.chrome])), [])
     }
 
     func testDedicatedMeetingAppWithMicTriggersAfterDwell() {
@@ -119,12 +143,16 @@ final class MeetingActivityDetectorTests: XCTestCase {
         )
     }
 
-    func testBrowserRequiresFrontmostOrRecognizedMeetingURL() {
+    func testBrowserRequiresRecognizedMeetingURL() {
+        // Bare browser mic — no trigger.
         XCTAssertEqual(
             evaluate(signal: snapshot(input: [.chrome])),
             []
         )
 
+        // Frontmost browser + mic, but no recognized meeting URL: with the
+        // default config (browserRequiresMeetingURL == true) this is too weak,
+        // so a tracked browser candidate must be cleared rather than prompted.
         XCTAssertEqual(
             evaluate(
                 signal: snapshot(input: [.chrome], frontmost: TestProcess.chrome.bundleID),
@@ -133,9 +161,10 @@ final class MeetingActivityDetectorTests: XCTestCase {
                     since: now.addingTimeInterval(-3)
                 )
             ),
-            [.promptToRecord(MeetingIdentity(source: .app, app: .browser))]
+            [.signalCleared]
         )
 
+        // Recognized meeting URL on the same browser → trigger.
         XCTAssertEqual(
             evaluate(
                 signal: snapshot(
@@ -149,6 +178,50 @@ final class MeetingActivityDetectorTests: XCTestCase {
             ),
             [.promptToRecord(MeetingIdentity(source: .app, app: .browser))]
         )
+    }
+
+    func testBrowserFrontmostStillCountsWhenURLGatingRelaxed() {
+        // Legacy/config-relaxed path: frontmost browser + mic counts even
+        // without a URL. Exercises the `browserRequiresMeetingURL == false`
+        // branch so both arms of the gate stay covered.
+        let result = MeetingActivityDetector.evaluate(
+            signal: snapshot(input: [.chrome], frontmost: TestProcess.chrome.bundleID),
+            now: now,
+            config: .init(mode: .prompt, browserRequiresMeetingURL: false),
+            activeRecording: false,
+            candidate: candidate(
+                identity: MeetingIdentity(source: .app, app: .browser),
+                since: now.addingTimeInterval(-3)
+            ),
+            suppressedIdentities: [:]
+        )
+
+        XCTAssertEqual(result, [.promptToRecord(MeetingIdentity(source: .app, app: .browser))])
+    }
+
+    func testBrowserMicWithCameraButNoMeetingURLDoesNotTrigger() {
+        // The camera-fallback leak: a browser holding the mic with the camera
+        // on but no recognized meeting URL must NOT fall through to a `.camera`
+        // identity. The only mic holder is a browser, so there is no
+        // non-browser input holder to justify the camera path.
+        XCTAssertEqual(
+            evaluate(signal: snapshot(input: [.chrome], cameraRunning: true)),
+            []
+        )
+    }
+
+    func testNonBrowserMicWithBrowserAndCameraStillTriggersCamera() {
+        // A non-browser app holds the mic alongside a browser, camera on, no
+        // recognized app/URL: the non-browser holder justifies the camera path.
+        let result = evaluate(
+            signal: snapshot(input: [.unknown, .chrome], cameraRunning: true),
+            candidate: candidate(
+                identity: MeetingIdentity(source: .camera, app: nil),
+                since: now.addingTimeInterval(-3)
+            )
+        )
+
+        XCTAssertEqual(result, [.promptToRecord(MeetingIdentity(source: .camera, app: nil))])
     }
 
     func testRecognizedMeetingURLMustMatchAudioBrowser() {

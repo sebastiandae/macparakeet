@@ -190,26 +190,31 @@ final class SettingsSearchIndexTests: XCTestCase {
         let meetingGatedIds: Set<String> = [
             "meeting",
             "meeting.autoStop",
+            "meeting.activityDetection",
             "meeting.calendar",
             "system.permissions.screen"
         ]
         let calendarGatedIds: Set<String> = ["meeting.calendar"]
         let autoStopGatedIds: Set<String> = ["meeting.autoStop"]
+        let activityDetectionGatedIds: Set<String> = ["meeting.activityDetection"]
         let presentIds = Set(SettingsSearchIndex.entries.map(\.id))
         let intersection = presentIds.intersection(meetingGatedIds)
 
         if AppFeatures.meetingRecordingEnabled {
-            // Calendar entry drops out independently when calendarEnabled
-            // is off, and auto-stop drops out independently while staged.
+            // Calendar, auto-stop, and activity-detection rows each drop out
+            // independently when their staged flag is off.
             let expected = AppFeatures.calendarEnabled
                 ? meetingGatedIds
                 : meetingGatedIds.subtracting(calendarGatedIds)
             let expectedWithAutoStop = AppFeatures.meetingAutoStopEnabled
                 ? expected
                 : expected.subtracting(autoStopGatedIds)
+            let expectedWithActivityDetection = AppFeatures.meetingActivityDetectionEnabled
+                ? expectedWithAutoStop
+                : expectedWithAutoStop.subtracting(activityDetectionGatedIds)
             XCTAssertEqual(
                 intersection,
-                expectedWithAutoStop,
+                expectedWithActivityDetection,
                 "Meeting-gated entries should match the active flag combination"
             )
         } else {
@@ -228,6 +233,24 @@ final class SettingsSearchIndexTests: XCTestCase {
                 XCTAssertTrue(ids.contains("meeting.autoStop"), "Query \(query) should find meeting auto-stop")
             } else {
                 XCTAssertFalse(ids.contains("meeting.autoStop"), "Query \(query) should not reveal hidden auto-stop")
+            }
+        }
+    }
+
+    func testMeetingActivityDetectionQueriesHonorFeatureFlag() {
+        for query in ["detect meeting", "record this meeting", "activity"] {
+            let ids = Set(SettingsSearchIndex.matches(query).map(\.id))
+
+            if AppFeatures.meetingActivityDetectionEnabled {
+                XCTAssertTrue(
+                    ids.contains("meeting.activityDetection"),
+                    "Query \(query) should find activity detection"
+                )
+            } else {
+                XCTAssertFalse(
+                    ids.contains("meeting.activityDetection"),
+                    "Query \(query) should not reveal the hidden activity-detection row"
+                )
             }
         }
     }

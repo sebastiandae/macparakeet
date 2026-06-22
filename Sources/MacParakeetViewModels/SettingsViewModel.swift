@@ -194,6 +194,26 @@ public final class SettingsViewModel {
             Telemetry.send(.settingChanged(setting: .meetingAutoStop))
         }
     }
+    /// ADR-024 activity-based meeting detection mode (off / prompt). Phase C
+    /// ships prompt-only, so `.autoStart` (Phase D) is clamped to `.prompt`
+    /// here — a stale or externally-written value can never silently
+    /// auto-record. No telemetry is emitted in v1: the
+    /// `.meetingActivityDetectionMode` setting name isn't in the website
+    /// ingestion allowlist yet, and an unknown name makes the worker reject the
+    /// whole batch (ADR-024 §Telemetry, fork note).
+    public var meetingActivityDetectionMode: MeetingActivityDetectionMode {
+        didSet {
+            let clamped: MeetingActivityDetectionMode =
+                meetingActivityDetectionMode == .autoStart ? .prompt : meetingActivityDetectionMode
+            if clamped != meetingActivityDetectionMode {
+                meetingActivityDetectionMode = clamped  // re-enters didSet; persists on the clamped pass
+                return
+            }
+            defaults.set(clamped.rawValue, forKey: MeetingActivityDetectionPreferences.modeKey)
+            NotificationCenter.default.post(name: .macParakeetMeetingActivityDetectionDidChange, object: nil)
+            logger.info("meeting_activity_detection_mode_changed mode=\(clamped.rawValue, privacy: .public)")
+        }
+    }
     public var pauseMediaDuringDictation: Bool {
         didSet {
             defaults.set(
@@ -670,6 +690,7 @@ public final class SettingsViewModel {
         meetingAutoSaveFormat = AutoSaveFormat(rawValue: defaults.string(forKey: AutoSaveScope.meeting.formatKey) ?? "md") ?? .md
         meetingAutoSaveFolderPath = Self.resolveAutoSaveFolderPath(defaults: defaults, scope: .meeting)
         calendarAutoStartMode = Self.resolveCalendarAutoStartMode(defaults: defaults)
+        meetingActivityDetectionMode = Self.resolveMeetingActivityDetectionMode(defaults: defaults)
         calendarReminderMinutes = Self.resolveCalendarReminderMinutes(defaults: defaults)
         meetingTriggerFilter = Self.resolveMeetingTriggerFilter(defaults: defaults)
         calendarExcludedIdentifiers = Self.resolveCalendarExcludedIdentifiers(defaults: defaults)
@@ -767,6 +788,15 @@ public final class SettingsViewModel {
             return .off  // Off by default — opt-in only via onboarding or Settings.
         }
         return mode
+    }
+
+    private static func resolveMeetingActivityDetectionMode(defaults: UserDefaults) -> MeetingActivityDetectionMode {
+        guard let raw = defaults.string(forKey: MeetingActivityDetectionPreferences.modeKey),
+              let mode = MeetingActivityDetectionMode(rawValue: raw) else {
+            return .off  // Off by default — opt-in only via Settings.
+        }
+        // Phase C ships prompt-only; clamp a persisted `.autoStart` until Phase D.
+        return mode == .autoStart ? .prompt : mode
     }
 
     private static func resolveCalendarReminderMinutes(defaults: UserDefaults) -> Int {

@@ -20,6 +20,7 @@ public final class AudioProcessActivityCollector: @unchecked Sendable {
     private var snapshotHandler: SnapshotHandler?
     private var processListListener: AudioObjectPropertyListenerBlock?
     private var processListeners: [ProcessListener] = []
+    private var lifecycleGeneration: UInt64 = 0
 
     public init(
         selfProcessID: Int32 = getpid(),
@@ -34,17 +35,30 @@ public final class AudioProcessActivityCollector: @unchecked Sendable {
     }
 
     public func start(handler: @escaping SnapshotHandler) {
-        let processObjectIDs = Self.processObjectIDs()
-        lock.withLock {
-            snapshotHandler = handler
-            installProcessListListenerLocked()
-            refreshProcessListenersLocked(processObjectIDs: processObjectIDs)
+        let generation = lock.withLock {
+            lifecycleGeneration &+= 1
+            return lifecycleGeneration
         }
-        emitCurrentSnapshot()
+
+        listenerQueue.async { [weak self] in
+            guard let self else { return }
+            let processObjectIDs = Self.processObjectIDs()
+
+            self.lock.withLock {
+                guard self.lifecycleGeneration == generation else { return }
+
+                self.snapshotHandler = handler
+                self.installProcessListListenerLocked()
+                self.refreshProcessListenersLocked(processObjectIDs: processObjectIDs)
+            }
+
+            self.emitCurrentSnapshot(generation: generation)
+        }
     }
 
     public func stop() {
         lock.withLock {
+            lifecycleGeneration &+= 1
             removeProcessListenersLocked()
             removeProcessListListenerLocked()
             snapshotHandler = nil
@@ -89,16 +103,33 @@ public final class AudioProcessActivityCollector: @unchecked Sendable {
     }
 
     private func handleProcessListChanged() {
-        let processObjectIDs = Self.processObjectIDs()
-        lock.withLock {
-            refreshProcessListenersLocked(processObjectIDs: processObjectIDs)
+        let generation: UInt64? = lock.withLock {
+            guard snapshotHandler != nil else { return nil }
+            return lifecycleGeneration
         }
-        emitCurrentSnapshot()
+        guard let generation else { return }
+
+        let processObjectIDs = Self.processObjectIDs()
+        let shouldEmit = lock.withLock {
+            guard lifecycleGeneration == generation, snapshotHandler != nil else {
+                return false
+            }
+            refreshProcessListenersLocked(processObjectIDs: processObjectIDs)
+            return true
+        }
+        if shouldEmit {
+            emitCurrentSnapshot(generation: generation)
+        }
     }
 
-    private func emitCurrentSnapshot() {
+    private func emitCurrentSnapshot(generation: UInt64? = nil) {
         let snapshot = snapshot()
-        let handler = lock.withLock { snapshotHandler }
+        let handler: SnapshotHandler? = lock.withLock {
+            guard generation == nil || lifecycleGeneration == generation else {
+                return nil
+            }
+            return snapshotHandler
+        }
         handler?(snapshot)
     }
 
@@ -242,5 +273,19 @@ public final class AudioProcessActivityCollector: @unchecked Sendable {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
+    }
+}
+
+extension AudioProcessActivityCollector {
+    /// Number of per-process property listeners currently installed.
+    var testHook_listenerCount: Int {
+        lock.withLock { processListeners.count }
+    }
+
+    /// Drives the process-list change path directly, simulating a CoreAudio
+    /// callback. Used to verify the generation/handler guard drops callbacks
+    /// that arrive when no handler is active (e.g. after `stop()`).
+    func testHook_simulateProcessListChanged() {
+        handleProcessListChanged()
     }
 }

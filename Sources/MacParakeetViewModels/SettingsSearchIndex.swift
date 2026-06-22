@@ -84,6 +84,7 @@ public enum SettingsSearchIndex {
     private static let meetingGatedIds: Set<String> = [
         "meeting",
         "meeting.autoStop",
+        "meeting.activityDetection",
         "meeting.calendar",
         "system.permissions.screen"
     ]
@@ -101,6 +102,12 @@ public enum SettingsSearchIndex {
         "meeting.autoStop"
     ]
 
+    /// Ids gated on ADR-024's staged activity-detection flag. The preference
+    /// exists in the model either way, but search should not expose a hidden row.
+    private static let meetingActivityDetectionGatedIds: Set<String> = [
+        "meeting.activityDetection"
+    ]
+
     public static let entries: [SettingsSearchEntry] = {
         var result = allEntries
         if !AppFeatures.meetingRecordingEnabled {
@@ -111,6 +118,9 @@ public enum SettingsSearchIndex {
         }
         if !AppFeatures.meetingAutoStopEnabled {
             result = result.filter { !meetingAutoStopGatedIds.contains($0.id) }
+        }
+        if !AppFeatures.meetingActivityDetectionEnabled {
+            result = result.filter { !meetingActivityDetectionGatedIds.contains($0.id) }
         }
         return result
     }()
@@ -246,6 +256,14 @@ public enum SettingsSearchIndex {
             title: "Auto-stop meetings",
             subtitle: "in Meeting Recording",
             keywords: ["auto stop", "auto-stop", "stop recording", "meeting ended", "silence", "zoom closed"],
+            cardAnchor: "meeting"
+        ),
+        SettingsSearchEntry(
+            id: "meeting.activityDetection",
+            tab: .capture,
+            title: "Detect meetings and offer to record",
+            subtitle: "in Meeting Recording",
+            keywords: ["detect", "detection", "auto detect", "record this meeting", "zoom", "teams", "prompt", "activity"],
             cardAnchor: "meeting"
         ),
 

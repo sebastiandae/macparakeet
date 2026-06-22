@@ -71,9 +71,9 @@ Current `main` feature gates in `Sources/MacParakeetCore/AppFeatures.swift`:
 |------|-------|--------------|
 | `meetingRecordingEnabled` | `true` | Shipping meeting-recording surface |
 | `calendarEnabled` | `true` | Shipping calendar reminders/auto-start; per-user auto-start defaults off |
-| `meetingAutoStopEnabled` | `true` | `main` dogfood flag for ADR-023; per-user setting defaults off and is not yet in a tagged release |
+| `meetingAutoStopEnabled` | `true` | `main` dogfood flag for ADR-023 Phases A+B+C (Phase C adds the `meetingAudioEnded` call-end signal consuming ADR-024 attribution, no new flag); per-user setting defaults off and is not yet in a tagged release |
 | `meetingCaptureReliabilityEnabled` | `true` | Default-on kill switch for ADR-025 Phase A mic-health telemetry watchdog |
-| `meetingActivityDetectionEnabled` | `false` | ADR-024 collectors/detector are compiled but runtime coordinator/UI remain gated |
+| `meetingActivityDetectionEnabled` | `false` | ADR-024 Phases A+B+C are compiled (collectors/detector plus the Phase C coordinator, "Record this meeting?" prompt, and off/prompt Settings control) but stay gated off until manual QA; Phase D `.autoStart` proposed |
 | `transformsEnabled` | `true` | Productized Transforms shipping surface |
 | `meetingVadLiveChunkingEnabled` | `true` | VAD-guided meeting live-preview chunking; final post-stop transcript path unchanged |
 | `liveDictationStreamingEnabled` | `true` | Display-only live dictation preview enabled on `main`; final paste remains stop-time transcription |
@@ -107,8 +107,8 @@ All ADRs live in `spec/adr/`. These are locked -- they record decisions already 
 | [ADR-020](adr/020-live-meeting-notepad-and-memo-summaries.md) | Live meeting notepad + memo-steered summaries (implemented 2026-04-25) |
 | [ADR-021](adr/021-whisperkit-multilingual-stt.md) | WhisperKit as optional multilingual STT engine |
 | [ADR-022](adr/022-transforms-system-wide-rewrite.md) | Transforms — system-wide LLM rewrites on selected text (implemented 2026-05-13) |
-| [ADR-023](adr/023-activity-based-meeting-auto-stop.md) | Activity-based meeting auto-stop (silence + app-quit signals, veto countdown; Phases A+B implemented behind default-off flag — replaces withdrawn ADR-017 calendar auto-stop) |
-| [ADR-024](adr/024-activity-based-meeting-detection.md) | Activity-based meeting detection (Phases A+B process-audio/camera collectors + pure detector implemented behind default-off flag; coordinator/prompt phases proposed) |
+| [ADR-023](adr/023-activity-based-meeting-auto-stop.md) | Activity-based meeting auto-stop (silence + app-quit + Phase C `meetingAudioEnded` signals, veto countdown; Phases A+B+C implemented behind default-off flag — replaces withdrawn ADR-017 calendar auto-stop) |
+| [ADR-024](adr/024-activity-based-meeting-detection.md) | Activity-based meeting detection (Phases A+B+C implemented behind default-off flag: process-audio/camera collectors + pure detector, plus the Phase C coordinator, "Record this meeting?" prompt, and off/prompt Settings control — fork 2026-06-19; Phase D `.autoStart` proposed) |
 | [ADR-025](adr/025-meeting-capture-reliability.md) | Meeting capture reliability — mic-health watchdog + post-stop coverage repair (Phase A mic-health telemetry watchdog implemented; warning UI + repair proposed) |
 
 ## Version Roadmap
@@ -121,7 +121,7 @@ All ADRs live in `spec/adr/`. These are locked -- they record decisions already 
 | v0.4 | Polish & Launch | Diarization, custom hotkey, non-blocking progress, direct distribution | **Implemented** |
 | v0.5 | Data, UI & Prompts | Private dictation, favorites, video player, split-pane detail, library grid, prompt library, multi-summary | **Implemented** |
 | v0.6 | Meeting Recording + Multilingual STT + Transforms | System audio + mic capture, concurrent with dictation, local transcription, VAD-guided live-preview chunking, library integration, optional Nemotron Beta and WhisperKit engines, system-wide selected-text rewrites, calendar auto-start | **Implemented** |
-| v0.7 | Post-v0.6 polish | Activity-based auto-stop (ADR-023 implemented behind default-off flag), meeting reliability (ADR-025 Phase A implemented behind default-on kill-switch), activity-based detection (ADR-024 Phases A+B implemented behind default-off flag), display-only live dictation transcript preview (`liveDictationStreamingEnabled`, enabled on `main`), meeting audio N-day retention, plus other follow-up polish | **Planned** |
+| v0.7 | Post-v0.6 polish | Activity-based auto-stop (ADR-023 Phases A+B+C implemented behind default-off flag — Phase C adds the `meetingAudioEnded` call-end signal), meeting reliability (ADR-025 Phase A implemented behind default-on kill-switch), activity-based detection (ADR-024 Phases A+B+C implemented behind default-off flag — Phase C adds the coordinator + "Record this meeting?" prompt, fork), display-only live dictation transcript preview (`liveDictationStreamingEnabled`, enabled on `main`), meeting audio N-day retention, plus other follow-up polish | **Planned** |
 
 ## Version Progress
 

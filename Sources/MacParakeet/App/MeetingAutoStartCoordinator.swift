@@ -65,6 +65,10 @@ final class MeetingAutoStartCoordinator {
     private var dismissedEventIds: Set<String> = []
     private var remindedEventIds: Set<String> = []
     private var countdownShownEventIds: Set<String> = []
+    /// True while a calendar auto-start countdown toast is on screen. Read by
+    /// the ADR-024 activity-detection coordinator so it never stacks a second
+    /// meeting-automation surface on top of the calendar one.
+    private(set) var isCountdownVisible = false
 
     // `nonisolated(unsafe)` so the nonisolated `deinit` can read these to
     // unregister observers. They're write-only after start() / stop() and
@@ -392,6 +396,7 @@ final class MeetingAutoStartCoordinator {
             steeringHint: "Take notes during the meeting. ⌘1 jumps to Notes."
         )
 
+        isCountdownVisible = true
         toastController.showAutoStart(
             title: event.title,
             calendarContext: calendarContext
@@ -413,6 +418,7 @@ final class MeetingAutoStartCoordinator {
     /// real toast UI; production code reaches this only via the toast
     /// controller's outcome callback.
     func handleAutoStartOutcome(_ outcome: MeetingCountdownToastOutcome, for event: CalendarEvent) {
+        isCountdownVisible = false
         switch outcome {
         case .completed, .primedEarly:
             guard settingsViewModel.calendarAutoStartMode == .autoStart,

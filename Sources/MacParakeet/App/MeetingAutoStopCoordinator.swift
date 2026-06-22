@@ -14,6 +14,7 @@ final class MeetingAutoStopCoordinator {
     private let isRecordingActive: @MainActor () -> Bool
     private let isPaused: @MainActor () async -> Bool
     private let runningMeetingAppsProvider: @MainActor () -> Set<String>
+    private let meetingAudioHoldersProvider: @MainActor () -> Set<String>
     private let audioLevelsProvider: @MainActor () async -> MeetingAudioLevels
     private let onAutoStopConfirmed: @MainActor (StopReason) -> Bool
     private let showCountdown: @MainActor (_ reason: StopReason, _ onOutcome: @escaping (MeetingCountdownToastOutcome) -> Void) -> Void
@@ -22,12 +23,20 @@ final class MeetingAutoStopCoordinator {
     private let config: MeetingAutoStopPolicy.Config
     private let pollInterval: TimeInterval
     private let silenceLevelThreshold: Float
+    private let ownerAcquisitionDwellSeconds: TimeInterval
     private let logger = Logger(subsystem: "com.macparakeet", category: "MeetingAutoStop")
 
     private var context: MeetingAutoStopPolicy.MeetingContext?
     private var silenceStartedAt: Date?
     private var signalFirstSeenAt: [StopReason: Date] = [:]
     private var vetoedReasons: Set<StopReason> = []
+    /// First time each dedicated app was seen holding audio in the current
+    /// session, for the owner-acquisition dwell (transient chimes never become
+    /// owners). Entries are dropped as soon as the app stops holding audio.
+    private var audioHolderFirstSeenAt: [String: Date] = [:]
+    /// Dedicated apps the user vetoed an audio-ended stop for; never re-promoted
+    /// to owners this session, so the same call can't re-nag.
+    private var vetoedAudioEndedOwners: Set<String> = []
     private var countdownReason: StopReason?
     private var isEvaluating = false
     private var observationGeneration = 0
@@ -49,6 +58,9 @@ final class MeetingAutoStopCoordinator {
                 return bundleID
             })
         },
+        meetingAudioHoldersProvider: @escaping @MainActor () -> Set<String> = {
+            MeetingAutoStopCoordinator.dedicatedAudioHolders(in: AudioProcessActivityCollector.currentSnapshot())
+        },
         audioLevelsProvider: @escaping @MainActor () async -> MeetingAudioLevels,
         onAutoStopConfirmed: @escaping @MainActor (StopReason) -> Bool,
         toastController: MeetingCountdownToastController? = nil,
@@ -58,12 +70,14 @@ final class MeetingAutoStopCoordinator {
         config: MeetingAutoStopPolicy.Config = .default,
         countdownDuration: TimeInterval = 15,
         pollInterval: TimeInterval = 1,
-        silenceLevelThreshold: Float = 0.02
+        silenceLevelThreshold: Float = 0.02,
+        ownerAcquisitionDwellSeconds: TimeInterval = 3
     ) {
         self.settingsViewModel = settingsViewModel
         self.isRecordingActive = isRecordingActive
         self.isPaused = isPaused
         self.runningMeetingAppsProvider = runningMeetingAppsProvider
+        self.meetingAudioHoldersProvider = meetingAudioHoldersProvider
         self.audioLevelsProvider = audioLevelsProvider
         self.onAutoStopConfirmed = onAutoStopConfirmed
         let toastController = toastController ?? MeetingCountdownToastController()
@@ -81,6 +95,7 @@ final class MeetingAutoStopCoordinator {
         self.config = config
         self.pollInterval = pollInterval
         self.silenceLevelThreshold = silenceLevelThreshold
+        self.ownerAcquisitionDwellSeconds = ownerAcquisitionDwellSeconds
     }
 
     deinit {
@@ -174,6 +189,8 @@ final class MeetingAutoStopCoordinator {
         silenceStartedAt = nil
         signalFirstSeenAt = [:]
         vetoedReasons = []
+        audioHolderFirstSeenAt = [:]
+        vetoedAudioEndedOwners = []
         countdownReason = nil
         startSignalInfrastructure()
         Task { @MainActor [weak self] in await self?.evaluate(now: now) }
@@ -201,9 +218,11 @@ final class MeetingAutoStopCoordinator {
         countdownReason = nil
         silenceStartedAt = nil
         signalFirstSeenAt = [:]
+        audioHolderFirstSeenAt = [:]
         if clearSession {
             context = nil
             vetoedReasons = []
+            vetoedAudioEndedOwners = []
         }
     }
 
@@ -236,24 +255,77 @@ final class MeetingAutoStopCoordinator {
         let paused = await isPaused()
         let levels = await audioLevelsProvider()
         guard isCurrentObservation(generation) else { return nil }
+        // Re-read context: the app-termination observer may have inserted during
+        // the awaits above.
+        guard var postAwaitContext = context else { return nil }
         let continuousSilenceSeconds = updateSilenceDuration(
             now: now,
             levels: levels,
             isPaused: paused
         )
 
+        // Sample audio holders as late as possible (after the awaits) so a
+        // call that resumed mid-tick keeps the recording alive — closing a
+        // reacquire-during-await race.
+        let audioHolders = meetingAudioHoldersProvider()
+        let establishedOwners = establishedAudioOwners(holders: audioHolders, now: now)
+        postAwaitContext.meetingAudioOwnerBundleIDs.formUnion(establishedOwners)
+        context = postAwaitContext
+
         let decision = MeetingAutoStopPolicy.evaluate(
-            context: activeContext,
+            context: postAwaitContext,
             observation: MeetingAutoStopPolicy.Observation(
                 now: now,
                 isRecording: true,
                 isPaused: paused,
                 runningMeetingAppBundleIDs: running,
-                continuousSilenceSeconds: continuousSilenceSeconds
+                continuousSilenceSeconds: continuousSilenceSeconds,
+                meetingAppsHoldingAudio: audioHolders
             ),
             config: config
         )
+        // Diagnostic for Phase C field validation: only logs once an audio owner
+        // exists, so it is quiet outside a meeting. Reveals whether the dedicated
+        // app actually releases its audio session on call-end.
+        if !postAwaitContext.meetingAudioOwnerBundleIDs.isEmpty {
+            logger.info(
+                "auto-stop audio-ended check: owners=\(postAwaitContext.meetingAudioOwnerBundleIDs.sorted(), privacy: .public) holding=\(audioHolders.sorted(), privacy: .public) decision=\(String(describing: decision), privacy: .public)"
+            )
+        }
         return decision
+    }
+
+    /// Dedicated-tier (Zoom/Teams/Webex/FaceTime) bundle IDs currently holding
+    /// input OR output audio. Slack (chat) and browsers are excluded — only
+    /// dedicated apps own a call's audio session unambiguously (ADR-024 tiers).
+    static func dedicatedAudioHolders(in snapshot: ProcessAudioSnapshot) -> Set<String> {
+        Set(
+            snapshot.processes
+                .filter { $0.isRunningInput || $0.isRunningOutput }
+                .compactMap { process -> String? in
+                    guard let bundleID = process.bundleID,
+                          MeetingAppRegistry.descriptor(forBundleID: bundleID)?.trustTier == .dedicated else {
+                        return nil
+                    }
+                    return bundleID
+                }
+        )
+    }
+
+    /// Updates the owner-acquisition dwell and returns the dedicated apps that
+    /// have held audio continuously past the dwell and were not vetoed. A
+    /// transient chime (held briefly then gone) never reaches owner status.
+    private func establishedAudioOwners(holders: Set<String>, now: Date) -> Set<String> {
+        for id in holders where audioHolderFirstSeenAt[id] == nil {
+            audioHolderFirstSeenAt[id] = now
+        }
+        audioHolderFirstSeenAt = audioHolderFirstSeenAt.filter { holders.contains($0.key) }
+        return Set(
+            audioHolderFirstSeenAt
+                .filter { now.timeIntervalSince($0.value) >= ownerAcquisitionDwellSeconds }
+                .map(\.key)
+                .filter { !vetoedAudioEndedOwners.contains($0) }
+        )
     }
 
     private var shouldObserveSignals: Bool {
@@ -322,6 +394,8 @@ final class MeetingAutoStopCoordinator {
             config.appQuitGraceSeconds
         case .prolongedSilence:
             0
+        case .meetingAudioEnded:
+            config.meetingAudioEndedGraceSeconds
         }
         guard grace > 0 else { return true }
         guard let firstSeenAt = signalFirstSeenAt[reason] else {
@@ -358,8 +432,22 @@ final class MeetingAutoStopCoordinator {
                 }
             }
         case .userDismissed:
-            vetoedReasons.insert(reason)
-            suppressSignal(for: reason)
+            if case .meetingAudioEnded = reason {
+                // Scope the veto to the apps that ended (every owner is "ended"
+                // at trigger time): the same call won't re-nag, but a later call
+                // from a different app still can. `.meetingAudioEnded` is never
+                // added to `vetoedReasons` — it is payload-less and would
+                // otherwise block all future audio-ended stops.
+                if let owners = context?.meetingAudioOwnerBundleIDs {
+                    vetoedAudioEndedOwners.formUnion(owners)
+                    context?.meetingAudioOwnerBundleIDs.subtract(owners)
+                }
+                audioHolderFirstSeenAt = [:]
+                signalFirstSeenAt.removeValue(forKey: reason)
+            } else {
+                vetoedReasons.insert(reason)
+                suppressSignal(for: reason)
+            }
             Telemetry.send(.meetingAutoStopVetoed(reason: reason.telemetryReason))
         case .programmaticClose:
             return
@@ -373,6 +461,10 @@ final class MeetingAutoStopCoordinator {
             context?.observedMeetingAppBundleIDs.remove(bundleID)
         case .prolongedSilence:
             break
+        case .meetingAudioEnded:
+            // Veto scoping is handled inline in `handleCountdownOutcome`
+            // (per-bundle), so this path is not used for audio-ended.
+            break
         }
     }
 
@@ -382,6 +474,8 @@ final class MeetingAutoStopCoordinator {
             return "Meeting app closed"
         case .prolongedSilence:
             return "This meeting looks finished"
+        case .meetingAudioEnded:
+            return "This call appears to have ended"
         }
     }
 }
@@ -401,6 +495,14 @@ extension MeetingAutoStopCoordinator {
 
     var testHook_vetoedReasons: Set<StopReason> {
         vetoedReasons
+    }
+
+    var testHook_audioOwners: Set<String> {
+        context?.meetingAudioOwnerBundleIDs ?? []
+    }
+
+    var testHook_vetoedAudioEndedOwners: Set<String> {
+        vetoedAudioEndedOwners
     }
 
     func testHook_forceEvaluate(now: Date) async {

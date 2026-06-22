@@ -13,6 +13,7 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
     private var recordingActive = true
     private var paused = false
     private var runningApps: Set<String> = ["us.zoom.xos"]
+    private var audioHolders: Set<String> = []
     private var levels = MeetingAudioLevels(microphone: 0.5, system: 0.5)
     private var shownReasons: [StopReason] = []
     private var closeCount = 0
@@ -31,6 +32,7 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
         recordingActive = true
         paused = false
         runningApps = ["us.zoom.xos"]
+        audioHolders = []
         levels = MeetingAudioLevels(microphone: 0.5, system: 0.5)
         shownReasons = []
         closeCount = 0
@@ -52,6 +54,8 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         appQuitGrace: TimeInterval = 15,
         silenceGrace: TimeInterval = 240,
+        audioEndedGrace: TimeInterval = 10,
+        acquisitionDwell: TimeInterval = 3,
         isPausedProvider: (@MainActor () async -> Bool)? = nil,
         audioLevelsProvider: (@MainActor () async -> MeetingAudioLevels)? = nil,
         onAutoStopConfirmed: (@MainActor (StopReason) -> Bool)? = nil
@@ -66,6 +70,7 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
                 return self?.paused ?? false
             },
             runningMeetingAppsProvider: { [weak self] in self?.runningApps ?? [] },
+            meetingAudioHoldersProvider: { [weak self] in self?.audioHolders ?? [] },
             audioLevelsProvider: { [weak self] in
                 if let audioLevelsProvider {
                     return await audioLevelsProvider()
@@ -90,11 +95,27 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
             config: MeetingAutoStopPolicy.Config(
                 appQuitEnabled: true,
                 silenceEnabled: true,
+                meetingAudioEndedEnabled: true,
                 appQuitGraceSeconds: appQuitGrace,
-                silenceGraceSeconds: silenceGrace
+                silenceGraceSeconds: silenceGrace,
+                meetingAudioEndedGraceSeconds: audioEndedGrace
             ),
-            pollInterval: 60
+            pollInterval: 60,
+            ownerAcquisitionDwellSeconds: acquisitionDwell
         )
+    }
+
+    /// Drives the owner-acquisition dwell: holds audio for one tick, then again
+    /// after the dwell so `bundleID` is promoted to an audio owner.
+    private func establishAudioOwner(
+        _ coordinator: MeetingAutoStopCoordinator,
+        bundleID: String,
+        at start: Date,
+        dwell: TimeInterval = 3
+    ) async {
+        audioHolders = [bundleID]
+        await coordinator.testHook_forceEvaluate(now: start)
+        await coordinator.testHook_forceEvaluate(now: start.addingTimeInterval(dwell))
     }
 
     private func waitForCountdownOutcome() async {
@@ -440,5 +461,190 @@ final class MeetingAutoStopCoordinatorTests: XCTestCase {
         XCTAssertGreaterThan(closeCount, 0)
 
         coordinator.stop()
+    }
+
+    // MARK: - Phase C: meetingAudioEnded (call ended while app stays open)
+
+    func testAudioEndedShowsCountdownAfterGrace() async {
+        let now = Date()
+        let coordinator = makeCoordinator(audioEndedGrace: 10, acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+        XCTAssertEqual(coordinator.testHook_audioOwners, ["us.zoom.xos"])
+        XCTAssertTrue(shownReasons.isEmpty)
+
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(4))
+        XCTAssertTrue(shownReasons.isEmpty)
+
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(13.9))
+        XCTAssertTrue(shownReasons.isEmpty)
+
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(14))
+        XCTAssertEqual(shownReasons, [.meetingAudioEnded])
+
+        coordinator.stop()
+    }
+
+    func testTransientAudioNeverBecomesOwner() async {
+        let now = Date()
+        let coordinator = makeCoordinator(acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        audioHolders = ["us.zoom.xos"]
+        await coordinator.testHook_forceEvaluate(now: now)
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(2))
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(2.5))
+
+        XCTAssertTrue(coordinator.testHook_audioOwners.isEmpty)
+
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(30))
+        XCTAssertTrue(shownReasons.isEmpty)
+
+        coordinator.stop()
+    }
+
+    func testAudioReacquiredWithinGraceCancelsStop() async {
+        let now = Date()
+        let coordinator = makeCoordinator(audioEndedGrace: 10, acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(4)) // grace starts; would fire at +14
+
+        audioHolders = ["us.zoom.xos"]
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(13)) // reacquired before +14
+
+        XCTAssertTrue(shownReasons.isEmpty)
+        XCTAssertNil(coordinator.testHook_countdownReason)
+
+        coordinator.stop()
+    }
+
+    func testAudioReacquiredDuringAwaitDoesNotStop() async {
+        let now = Date()
+        var suspendLevels = false
+        var releaseLevels = false
+        var levelsCallCount = 0
+        let coordinator = makeCoordinator(
+            audioEndedGrace: 10,
+            acquisitionDwell: 3,
+            audioLevelsProvider: {
+                if suspendLevels {
+                    levelsCallCount += 1
+                    while !releaseLevels {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
+                return MeetingAudioLevels(microphone: 0.5, system: 0.5)
+            }
+        )
+        coordinator.recordingDidStart(now: now)
+
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(4)) // grace starts; would fire at +14
+
+        // Race: holders are [] when the tick begins, but reacquire while the
+        // audio-levels await is suspended. Late sampling must see {zoom}.
+        suspendLevels = true
+        let evaluation = Task { @MainActor in
+            await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(20))
+        }
+        await waitUntil { levelsCallCount > 0 }
+        audioHolders = ["us.zoom.xos"]
+        releaseLevels = true
+        await evaluation.value
+
+        XCTAssertTrue(shownReasons.isEmpty)
+        XCTAssertNil(coordinator.testHook_countdownReason)
+
+        coordinator.stop()
+    }
+
+    func testPerBundleVetoAllowsLaterDifferentApp() async {
+        let now = Date()
+        runningApps = ["us.zoom.xos", "com.microsoft.teams2"]
+        let coordinator = makeCoordinator(audioEndedGrace: 0, acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        // Zoom call ends -> audio-ended fires -> user vetoes.
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(4))
+        XCTAssertEqual(shownReasons, [.meetingAudioEnded])
+
+        countdownCallbacks[.meetingAudioEnded]?(.userDismissed)
+        XCTAssertEqual(coordinator.testHook_vetoedAudioEndedOwners, ["us.zoom.xos"])
+        XCTAssertFalse(coordinator.testHook_audioOwners.contains("us.zoom.xos"))
+
+        // A later Teams call ends -> still fires (veto is per-bundle).
+        await establishAudioOwner(coordinator, bundleID: "com.microsoft.teams2", at: now.addingTimeInterval(5), dwell: 3)
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(9))
+        XCTAssertEqual(shownReasons, [.meetingAudioEnded, .meetingAudioEnded])
+
+        // The vetoed Zoom never re-promotes to owner.
+        audioHolders = ["us.zoom.xos"]
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(10))
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(13))
+        XCTAssertFalse(coordinator.testHook_audioOwners.contains("us.zoom.xos"))
+
+        coordinator.stop()
+    }
+
+    func testAppQuitTakesPrecedenceOverAudioEnded() async {
+        let now = Date()
+        let coordinator = makeCoordinator(appQuitGrace: 0, audioEndedGrace: 0, acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+
+        // Zoom both quits and releases audio: app-quit is the reason shown.
+        audioHolders = []
+        runningApps = []
+        await coordinator.testHook_recordAppTerminated(bundleID: "us.zoom.xos", now: now.addingTimeInterval(4))
+
+        XCTAssertEqual(shownReasons, [.meetingAppClosed(bundleID: "us.zoom.xos")])
+
+        coordinator.stop()
+    }
+
+    func testCompletedAudioEndedCountdownStopsRecording() async {
+        let now = Date()
+        let coordinator = makeCoordinator(audioEndedGrace: 0, acquisitionDwell: 3)
+        coordinator.recordingDidStart(now: now)
+
+        await establishAudioOwner(coordinator, bundleID: "us.zoom.xos", at: now, dwell: 3)
+        audioHolders = []
+        await coordinator.testHook_forceEvaluate(now: now.addingTimeInterval(4))
+        XCTAssertEqual(shownReasons, [.meetingAudioEnded])
+
+        countdownCallbacks[.meetingAudioEnded]?(.completed)
+        await waitForCountdownOutcome()
+
+        XCTAssertEqual(stoppedReasons, [.meetingAudioEnded])
+
+        coordinator.stop()
+    }
+
+    func testDedicatedAudioHoldersFiltersToDedicatedTier() {
+        let snapshot = ProcessAudioSnapshot(processes: [
+            AudioProcessActivity(pid: 1, bundleID: "us.zoom.xos", isRunningInput: false, isRunningOutput: true),
+            AudioProcessActivity(pid: 2, bundleID: "com.tinyspeck.slackmacgap", isRunningInput: true, isRunningOutput: true),
+            AudioProcessActivity(pid: 3, bundleID: "com.google.Chrome", isRunningInput: true, isRunningOutput: false),
+            AudioProcessActivity(pid: 4, bundleID: "com.apple.Music", isRunningInput: false, isRunningOutput: true),
+            AudioProcessActivity(pid: 5, bundleID: nil, isRunningInput: true, isRunningOutput: false),
+            AudioProcessActivity(pid: 6, bundleID: "us.zoom.xos", isRunningInput: false, isRunningOutput: false),
+        ])
+
+        XCTAssertEqual(
+            MeetingAutoStopCoordinator.dedicatedAudioHolders(in: snapshot),
+            ["us.zoom.xos"]
+        )
     }
 }

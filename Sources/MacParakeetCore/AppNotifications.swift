@@ -40,6 +40,10 @@ public extension Notification.Name {
     /// changes. The coordinator re-reads the opt-in toggle immediately so
     /// disabling it tears down observers/countdowns without waiting.
     static let macParakeetMeetingAutoStopDidChange = Notification.Name("macparakeet.meetingAutoStopDidChange")
+    /// Posted when the ADR-024 activity-based meeting detection mode changes.
+    /// The `MeetingActivityDetectionCoordinator` re-reads the mode immediately
+    /// so turning it off tears down its collectors/timers without waiting.
+    static let macParakeetMeetingActivityDetectionDidChange = Notification.Name("macparakeet.meetingActivityDetectionDidChange")
     /// Posted when the live transcript preview text size changes. The dictation
     /// flow coordinator re-reads the preference and updates the on-screen
     /// preview live, so a size change is visible mid-dictation.

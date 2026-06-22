@@ -254,6 +254,75 @@ final class SettingsViewModelTests: XCTestCase {
         XCTAssertEqual(settings, [.meetingAutoStop, .meetingAutoStop])
     }
 
+    func testMeetingActivityDetectionModeDefaultsToOff() {
+        let suite = "settings.activitydetection.default.\(UUID().uuidString)"
+        let fresh = UserDefaults(suiteName: suite)!
+        defer { fresh.removePersistentDomain(forName: suite) }
+
+        let vm = SettingsViewModel(defaults: fresh)
+
+        XCTAssertEqual(vm.meetingActivityDetectionMode, .off)
+    }
+
+    func testMeetingActivityDetectionModePersistsAndPostsNotificationWithoutTelemetry() {
+        let telemetry = SettingsTelemetrySpy()
+        Telemetry.configure(telemetry)
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .macParakeetMeetingActivityDetectionDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        viewModel.meetingActivityDetectionMode = .prompt
+        XCTAssertEqual(
+            testDefaults.string(forKey: MeetingActivityDetectionPreferences.modeKey),
+            MeetingActivityDetectionMode.prompt.rawValue
+        )
+
+        viewModel.meetingActivityDetectionMode = .off
+        XCTAssertEqual(
+            testDefaults.string(forKey: MeetingActivityDetectionPreferences.modeKey),
+            MeetingActivityDetectionMode.off.rawValue
+        )
+
+        XCTAssertEqual(notificationCount, 2)
+
+        // No telemetry in v1 — the setting name isn't in the website allowlist.
+        let settings = telemetry.snapshot().compactMap { event -> TelemetrySettingName? in
+            guard case .settingChanged(let setting) = event else { return nil }
+            return setting
+        }
+        XCTAssertFalse(
+            settings.contains { "\($0)".contains("meetingActivityDetection") },
+            "Phase C must not emit a meetingActivityDetection settingChanged event"
+        )
+    }
+
+    func testMeetingActivityDetectionModeClampsAutoStartToPrompt() {
+        viewModel.meetingActivityDetectionMode = .autoStart
+
+        XCTAssertEqual(viewModel.meetingActivityDetectionMode, .prompt)
+        XCTAssertEqual(
+            testDefaults.string(forKey: MeetingActivityDetectionPreferences.modeKey),
+            MeetingActivityDetectionMode.prompt.rawValue
+        )
+    }
+
+    func testMeetingActivityDetectionModeResolvesPersistedAutoStartAsPrompt() {
+        let suite = "settings.activitydetection.clamp.\(UUID().uuidString)"
+        let fresh = UserDefaults(suiteName: suite)!
+        defer { fresh.removePersistentDomain(forName: suite) }
+        fresh.set(MeetingActivityDetectionMode.autoStart.rawValue, forKey: MeetingActivityDetectionPreferences.modeKey)
+
+        let vm = SettingsViewModel(defaults: fresh)
+
+        XCTAssertEqual(vm.meetingActivityDetectionMode, .prompt)
+    }
+
     func testPauseMediaDuringDictationPersistsAndEmitsTelemetry() {
         let telemetry = SettingsTelemetrySpy()
         Telemetry.configure(telemetry)

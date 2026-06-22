@@ -15,6 +15,7 @@ final class AppEnvironmentConfigurer {
         let hotkeyCoordinator: AppHotkeyCoordinator
         let meetingAutoStartCoordinator: MeetingAutoStartCoordinator?
         let meetingAutoStopCoordinator: MeetingAutoStopCoordinator?
+        let meetingActivityDetectionCoordinator: MeetingActivityDetectionCoordinator?
     }
 
     struct Callbacks {
@@ -289,11 +290,15 @@ final class AppEnvironmentConfigurer {
         coordinatorRefs.dictation = dictationCoordinator
 
         var meetingAutoStopCoordinator: MeetingAutoStopCoordinator?
+        var meetingActivityDetectionCoordinator: MeetingActivityDetectionCoordinator?
         var isMeetingAutoStopObservingRecording = false
         let endMeetingAutoStopObservation = {
             guard isMeetingAutoStopObservingRecording else { return }
             isMeetingAutoStopObservingRecording = false
             meetingAutoStopCoordinator?.recordingDidEnd()
+            // Activity detection pauses for the whole recording lifecycle;
+            // resume it once the recording is done.
+            meetingActivityDetectionCoordinator?.recordingDidEnd()
         }
 
         let meetingCoordinator = MeetingRecordingFlowCoordinator(
@@ -336,6 +341,7 @@ final class AppEnvironmentConfigurer {
                 coordinatorRefs.dictation?.hideIdlePill()
                 isMeetingAutoStopObservingRecording = true
                 meetingAutoStopCoordinator?.recordingDidStart()
+                meetingActivityDetectionCoordinator?.recordingDidStart()
             },
             onRecordingStopping: {
                 endMeetingAutoStopObservation()
@@ -436,12 +442,33 @@ final class AppEnvironmentConfigurer {
             meetingAutoStopCoordinator = coordinator
         }
 
+        // ADR-024 Phase C activity-based detection. Staged behind a default-off
+        // flag; when on, it surfaces the "Record this meeting?" prompt and
+        // pauses while a recording is active or a calendar countdown is up.
+        if AppFeatures.meetingRecordingEnabled, AppFeatures.meetingActivityDetectionEnabled {
+            let coordinator = MeetingActivityDetectionCoordinator(
+                settingsViewModel: settingsViewModel,
+                isRecordingActive: { [weak meetingCoordinator] in
+                    meetingCoordinator?.isMeetingRecordingActive ?? false
+                },
+                isCalendarAutomationPromptVisible: { [weak calendarCoordinator] in
+                    calendarCoordinator?.isCountdownVisible ?? false
+                },
+                onRecordConfirmed: { [weak meetingCoordinator] in
+                    meetingCoordinator?.startFromActivityDetection()
+                }
+            )
+            coordinator.start()
+            meetingActivityDetectionCoordinator = coordinator
+        }
+
         return Runtime(
             dictationFlowCoordinator: dictationCoordinator,
             meetingRecordingFlowCoordinator: meetingCoordinator,
             hotkeyCoordinator: hotkeyCoordinator,
             meetingAutoStartCoordinator: calendarCoordinator,
-            meetingAutoStopCoordinator: meetingAutoStopCoordinator
+            meetingAutoStopCoordinator: meetingAutoStopCoordinator,
+            meetingActivityDetectionCoordinator: meetingActivityDetectionCoordinator
         )
     }
 

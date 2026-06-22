@@ -321,6 +321,21 @@ final class MeetingRecordingFlowCoordinator {
         return stateMachine.generation
     }
 
+    /// Start a recording from the ADR-024 activity-detection prompt ("Record
+    /// this meeting?"). Mirrors `startFromCalendar`: only starts from `.idle`,
+    /// returns the recording generation on success or `nil` when the state was
+    /// busy (so the detection coordinator can keep its candidate and retry).
+    @discardableResult
+    func startFromActivityDetection() -> Int? {
+        guard stateMachine.state == .idle else {
+            return nil
+        }
+        pendingTrigger = .activityDetection
+        currentMeetingOperationContext = ObservabilityOperationContext()
+        sendEvent(.startRequested)
+        return stateMachine.generation
+    }
+
     /// Discard the pending start context (trigger + title) when the start
     /// sequence exits without ever reaching the `.startRecording` effect —
     /// today, only the permissions-denied path. The `.startRecording`

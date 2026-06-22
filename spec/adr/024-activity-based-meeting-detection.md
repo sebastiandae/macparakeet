@@ -3,11 +3,21 @@
 > Status: **PARTIAL IMPLEMENTATION** — Phases A+B ship the default-off CoreAudio
 > process attribution collector, CoreMediaIO camera activity collector, shared
 > activity snapshot types, app registry, detection mode, and pure detector tests.
-> Coordinator/UI wiring, prompt/auto-start telemetry, and ADR-023 auto-stop
-> attribution remain proposed until later phases flip
-> `AppFeatures.meetingActivityDetectionEnabled`.
+> **Phase C is implemented behind the same default-off flag** (fork branch,
+> 2026-06-19): the `MeetingActivityDetectionCoordinator`, the non-nagging
+> "Record this meeting?" prompt, the off/prompt Settings control + search entry,
+> session-scoped suppression with an idle gap, calendar cross-suppression, and an
+> `activity_detection` start trigger. Refinements vs. the original sketch: the
+> browser tier now requires a recognized meeting URL (`Config.browserRequiresMeetingURL`,
+> default on) and the camera fallback ignores browser-only mic holders, so
+> browsers do not prompt in v1 (browser-URL detection still deferred); `.autoStart`
+> (Phase D) is clamped to `.prompt`; no new telemetry *event names* are emitted
+> (the setting change only logs locally) pending a website-allowlist update.
+> Phase D (`.autoStart` + ADR-023 auto-stop feed) remains proposed. The committed
+> flag `AppFeatures.meetingActivityDetectionEnabled` stays `false` until manual QA
+> signs off.
 > Default off / opt-in.
-> Date: 2026-06-14
+> Date: 2026-06-14 (Phases A+B); 2026-06-19 (Phase C, fork)
 > Related: ADR-002 (local-first), ADR-014 (meeting recording), ADR-015
 > (concurrent dictation/meeting), ADR-017 (calendar auto-start), ADR-023
 > (activity-based meeting auto-stop — authored in parallel; consumes the same
@@ -122,17 +132,28 @@ The fusion rule is conservative by construction:
 > meeting app/URL holds audio).**
 
 Camera-alone never triggers (Photo Booth, a scanner app, a webcam test).
-Audio-output-alone never triggers (a video plays through the speakers). The
-intersection of "I am speaking into the mic" with "this is a video call or a
-known meeting app" is what a meeting looks like.
+For unrecognized and chat/browser-tier apps, audio-output-alone never triggers
+(a video plays through the speakers). The intersection of "I am speaking into the
+mic" with "this is a video call or a known meeting app" is what a meeting looks
+like.
 
 **Graduated app-trust tiers** sharpen this further:
 
 | Tier | Apps | Requirement to count |
 |------|------|----------------------|
-| Strong (dedicated) | Zoom, Teams, Webex, FaceTime | App running **and** holding the mic is enough |
+| Strong (dedicated) | Zoom, Teams, Webex, FaceTime | App running **and** holding the mic **or** producing meeting audio output |
 | Background-capable chat | Slack | Requires **full-duplex** audio (input *and* output) — idle messaging holds neither, an active call holds both |
 | Browser | Safari, Chrome, … | Requires **frontmost or the same browser bundle ID to have a recognized meeting URL** — never counts in the background |
+
+> **Amendment (2026-06-19, Phase C QA):** the dedicated tier counts on input
+> **or** output, not input alone. A participant who joins muted holds no mic
+> input, but the meeting's incoming audio plays through that app's output — so
+> mic-only detection fired only once the user unmuted/spoke (observed ~20 s
+> late against a real Zoom call). Output is gated to the dedicated tier (Zoom,
+> Teams, Webex, FaceTime), where an app producing audio is almost always a
+> call; chat/browser tiers stay mic-gated. Transient output (a Teams
+> notification chime) is filtered by the existing 3 s candidate dwell — only
+> sustained meeting audio survives to prompt.
 
 The tiers encode the real failure modes: a dedicated meeting app is rarely open
 without a call; a chat app is open all day, so we demand the audio shape of an
@@ -187,6 +208,14 @@ Behavior the state machine encodes:
 The default output is a **non-nagging "Record this meeting?" prompt** — a small,
 dismissible surface the user can ignore. Auto-start *without* a prompt is a
 separate, deeper opt-in (§7) gated behind its own setting.
+
+> **Amendment (2026-06-21, Phase C QA):** the prompt gained an explicit
+> close-X (top-left), an always-vivid Record button (hand-styled `.plain`
+> buttons so the coral CTA doesn't dim in the non-key panel), and a bottom
+> countdown bar with a 20 s auto-dismiss. The auto-dismiss is treated as "Not
+> now" (`.declined`) so an ignored prompt suppresses the identity for the
+> cooldown instead of lingering. This stays "non-nagging" — it now disappears
+> on its own — and `.prompt` still never auto-records.
 
 ### 7. Default off, opt-in, no content captured
 
@@ -454,10 +483,16 @@ Privacy-safe, coarse, no raw app names beyond the allowlist enum:
 2. **Phase B — Camera collector + full fusion rule.** `CameraActivityCollector`,
    wire camera into `ActivitySignalSnapshot`, the full fusion rule + graduated
    trust tiers + self-exclusion across both signal types. More table tests.
-3. **Phase C — Prompt + settings + coordinator wiring.** The
+3. **Phase C — Prompt + settings + coordinator wiring.** *(Implemented behind
+   the default-off flag, fork, 2026-06-19.)* The
    `MeetingActivityDetectionCoordinator`, the "Record this meeting?" prompt,
-   the `.prompt` settings mode, dwell + suppression + debounce, telemetry +
-   website allowlist mirror. First user-visible (flag-on) slice.
+   the `.prompt` settings mode, dwell + session-scoped suppression (idle-gap) +
+   the dwell timer, calendar cross-suppression, and an `activity_detection` start
+   trigger. First user-visible slice once the flag flips. Deviations from the
+   original sketch: browsers require a recognized meeting URL (deferred) so they
+   do not prompt in v1; `.autoStart` is clamped to `.prompt`; and no new
+   telemetry event *names* are emitted yet (the website allowlist mirror is left
+   for when telemetry is added).
 4. **Phase D — `.autoStart` mode + ADR-023 auto-stop feed.** Opt-in
    auto-record-on-detect via the reused countdown toast, and expose
    `ActivitySignalSnapshot` to ADR-023's auto-stop consumer (the "meeting still
